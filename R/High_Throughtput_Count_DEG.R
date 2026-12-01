@@ -79,16 +79,17 @@
 #' @seealso [DESeq2::DESeqDataSetFromMatrix()], [DESeq2::DESeq()],
 #'   [DESeq2::results()], [DESeq2::vst()]
 #' @export
-High_Throughtput_Count_DEG <- function(expr = data$expr,                        
-                                       condition = data$condition, 
-                                       group_order = data$group_order,
+High_Throughtput_Count_DEG <- function(expr = df_expr,                        
+                                       condition = df_condition,
+                                       group_cols = "Group", # c("Group","Donor")
+                                       group_order = Group_order, # 只设置分组的顺序，不设置样本的顺序
                                        Exp_output_dir = "01_Expression_data",
                                        DEG_output_dir = "02_DEGs",
                                        logFC = 0.5,
                                        p_value = "p.adj",
                                        expr_cutoff = 10,
                                        filter_sample_num = nrow(data$condition) * 0.85,  # 当阈值为0时，设置0.5
-                                       p = 0.05, 
+                                       p = 0.05,
                                        change = c("Up","Down","Not")
                                       ){
 
@@ -115,6 +116,11 @@ High_Throughtput_Count_DEG <- function(expr = data$expr,
     # DEseq2
     if(any(grepl("Raw_Group",colnames(condition)))){condition$Raw_Group <- NULL}
     condition$Group <- factor(condition$Group,levels = group_order)
+    group_col <- trimws(gsub("`", "", group_cols, fixed = TRUE))
+    another_group <- setdiff(group_col, "Group")
+    if(length(another_group) != 0){
+        condition[[another_group]] <- factor(condition[[another_group]])
+    }
     
     # 按照分组顺序排序 分组样本顺序和表达数据样本顺序  
     condition <- condition %>% arrange(Group)
@@ -124,10 +130,11 @@ High_Throughtput_Count_DEG <- function(expr = data$expr,
       expr <- expr %>% dplyr::select(rownames(condition))
     } 
     
-    
+    design_formula <- reformulate(c(setdiff(group_col, "Group"), "Group"))
     dds <- DESeqDataSetFromMatrix(countData = expr, # 表达矩阵
-                                colData = condition,        # 表达矩阵列名和分组信息的对应关系
-                                design = ~ Group)         # group为colData中的group，也就是分组信息 
+                                  colData = condition,        # 表达矩阵列名和分组信息的对应关系
+                                  design = design_formula         # group为colData中的group，也就是分组信息
+                                  )
     # 低表达基因过滤
     if(expr_cutoff == 0){
       filter_dds <- rowSums(counts(dds) > expr_cutoff) > filter_sample_num
