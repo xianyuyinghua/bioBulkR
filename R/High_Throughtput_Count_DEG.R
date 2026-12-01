@@ -119,7 +119,9 @@ High_Throughtput_Count_DEG <- function(expr = df_expr,
     group_col <- trimws(gsub("`", "", group_cols, fixed = TRUE))
     another_group <- setdiff(group_col, "Group")
     if(length(another_group) != 0){
-        condition[[another_group]] <- factor(condition[[another_group]])
+        for (col in another_group) {
+            condition[[col]] <- factor(condition[[col]])
+        }
     }
     
     # 按照分组顺序排序 分组样本顺序和表达数据样本顺序  
