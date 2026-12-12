@@ -74,17 +74,25 @@
 #' @seealso [ggpubr::ggboxplot()], [ggpubr::ggviolin()],
 #'   [ggpubr::stat_pvalue_manual()], [rstatix::pairwise_wilcox_test()]
 #' @export
+
 box_viloin_sig_plot <- function(data_long, type_col = "Gene",group_col = "Group",value_col = "Value",test_method = "wilcox",
                                 type_level = NA, group_level = NA,x_text_angle = 0,
                                 add_point = FALSE,point_size = 1.8,point_alpha = 0.7,point_width = 0.15,
                                 group_color = basicR::get_colors(package = "ggsci",name = "jco",number = 5.1),
-                                plot_type = "box",diff_show_type = "signif",diff_show_name = "p.value",
+                                plot_type = "box",show_stat = TRUE,diff_show_type = "sig", # sig/value 
+                                p_adjust_method = "bonferroni", # c("bonferroni", "holm", "BH", "BY", "none")
+                                p_adjust_scope = "group", # c("group", "type", "global", "none")
                                 sig_bracket_vjust = 0.7,within_type_step = 0.4,hide_ns = TRUE,bracket_size = 0.8,bracket_y = 0,
-                                axis_y_title = "Expression", axis_x_title = "Gene",legend_title = "Group",
-                                title_name = NULL
+                                axis_y_title = "Expression", axis_x_title = NULL,legend_title = "Group",title_name = NULL
                                ){
     # ## 组间差异盒子图或小提琴图
     library(ggplot2)
+
+    p_adjust_method <- match.arg(p_adjust_method, choices = c("bonferroni", "holm", "BH", "BY", "none"))
+    p_adjust_scope <- match.arg(p_adjust_scope, choices = c("group", "type", "global", "none"))
+    if(!is.logical(show_stat) || length(show_stat) != 1L || is.na(show_stat)){
+        stop("show_stat must be TRUE or FALSE")
+    }
     
     ###############################################################################################################################
     ################################################ Function ##########################################
@@ -136,7 +144,7 @@ box_viloin_sig_plot <- function(data_long, type_col = "Gene",group_col = "Group"
                 z,
                 Value ~ Group,
                 comparisons = cmp,
-                p.adjust.method = "bonferroni",
+                p.adjust.method = "none",
                 detailed = FALSE
             )
     
@@ -146,7 +154,7 @@ box_viloin_sig_plot <- function(data_long, type_col = "Gene",group_col = "Group"
                 z,
                 Value ~ Group,
                 comparisons = cmp,
-                p.adjust.method = "bonferroni",
+                p.adjust.method = "none",
                 detailed = FALSE
             )
     
@@ -223,7 +231,7 @@ box_viloin_sig_plot <- function(data_long, type_col = "Gene",group_col = "Group"
                               )
         }
         data_long <- data_long %>%  dplyr::rename("Group" = group_col,"Value"  = value_col)
-        data_long$Type <- ""
+        data_long$Type <- factor(rep("", nrow(data_long)))
     }else{
         # Type
         another_cols <- setdiff(colnames(data_long),c(group_col,value_col,value_col))
@@ -386,26 +394,58 @@ box_viloin_sig_plot <- function(data_long, type_col = "Gene",group_col = "Group"
     
     # 只有确实存在统计结果时，才继续处理显著性
     if(nrow(stat.test) > 0){
-        stat.test <- stat.test %>%
-            dplyr::mutate(p.signif = dplyr::case_when(is.na(p)   ~ "ns",
-                                                      p < 0.001  ~ "***",
-                                                      p < 0.01   ~ "**",
-                                                      p < 0.05   ~ "*",
-                                                      TRUE       ~ "ns"
-                                                     ),
-                          p.adj.signif = dplyr::case_when(is.na(p.adj)  ~ "ns",
-                                                          p.adj < 0.001 ~ "***",
-                                                          p.adj < 0.01  ~ "**",
-                                                          p.adj < 0.05  ~ "*",
-                                                          TRUE          ~ "ns"
-                                                         )
-                         )
-    
+        # ============================================================
+        # 根据指定校正方法和校正范围计算校正P值
+        # ============================================================
+        stat.test <- stat.test %>% dplyr::ungroup()
+
+        # NA为未获得有效P值的检验，不纳入校正数量
+        adjust_p <- function(p, method){
+            valid <- !is.na(p)
+            result <- rep(NA_real_, length(p))
+            result[valid] <- stats::p.adjust(p[valid], method = method)
+            result
+        }
+
+        if(p_adjust_method == "none" || p_adjust_scope == "none"){
+            # 不校正
+            stat.test$p.adj <- stat.test$p
+        }else if(p_adjust_scope == "group"){
+            # 同一类型内部的组间比较校正
+            stat.test <- stat.test %>%
+                dplyr::group_by(Type) %>%
+                dplyr::mutate(p.adj = adjust_p(p, p_adjust_method)) %>%
+                dplyr::ungroup()
+        }else if(p_adjust_scope == "type"){
+            # 相同比较组的不同类型之间校正
+            stat.test <- stat.test %>%
+                dplyr::group_by(group1, group2) %>%
+                dplyr::mutate(p.adj = adjust_p(p, p_adjust_method)) %>%
+                dplyr::ungroup()
+        }else if(p_adjust_scope == "global"){
+            # 所有类型及组间比较统一校正
+            stat.test$p.adj <- adjust_p(stat.test$p, p_adjust_method)
+        }
+
+        # 计算原始P值及校正P值的显著性
+        p_to_signif <- function(p){
+            dplyr::case_when(is.na(p)  ~ "ns",
+                             p < 0.001 ~ "***",
+                             p < 0.01  ~ "**",
+                             p < 0.05  ~ "*",
+                             TRUE      ~ "ns")
+        }
+
+        stat.test$p.signif <- p_to_signif(stat.test$p)
+        stat.test$p.adj.signif <- p_to_signif(stat.test$p.adj)
+
         # 添加显著性位置
+        if(!"y.position" %in% names(stat.test)) stat.test$y.position <- NA_real_
+        if(!"xmin" %in% names(stat.test)) stat.test$xmin <- NA_real_
+        if(!"xmax" %in% names(stat.test)) stat.test$xmax <- NA_real_
         if(x_name == "Group"){
-            stat.test$y.position <- max(filtered_data$Value, na.rm = TRUE) * 1.1
-            stat.test$xmin <- 1
-            stat.test$xmax <- 2
+            stat.test$xmin <- match(stat.test$group1, group_present)
+            stat.test$xmax <- match(stat.test$group2, group_present)
     
             stat.test <- as.data.frame(stat.test)
     
@@ -530,23 +570,30 @@ box_viloin_sig_plot <- function(data_long, type_col = "Gene",group_col = "Group"
         lable_suffix <- ""
     }
 
-    if(grepl("value",diff_show_name)){
+    if(p_adjust_method == "none" || p_adjust_scope == "none"){
         lable_pre <- "p"
-    }else if(grepl("adj",diff_show_name)){
+    }else{
         lable_pre <- "p.adj"
     }
 
     label_show <- paste0(lable_pre,lable_suffix)
+    signif_show <- paste0(lable_pre,".signif")
         
-    if(nrow(stat.test) > 0){
+    if(show_stat && nrow(stat.test) > 0){
         stat.test_plot <- stat.test %>% dplyr::filter(!is.na(y.position),
                                                       is.finite(y.position),
                                                       !is.na(group1),
                                                       !is.na(group2)
                                                      )
         if(nrow(stat.test_plot) > 0){
-            stat_sig <- stat.test_plot %>% dplyr::filter(.data[[label_show]] != "ns")
-            stat_ns <- stat.test_plot %>% dplyr::filter(.data[[label_show]] == "ns")
+            # 数值P值统一保留3位小数，仅修改绘图标签
+            if(grepl("value", diff_show_type)){
+                stat.test_plot$p.label <- sprintf("%.3f", stat.test_plot[[lable_pre]])
+                label_show <- "p.label"
+            }
+
+            stat_sig <- stat.test_plot %>% dplyr::filter(.data[[signif_show]] != "ns", !is.na(.data[[lable_pre]]))
+            stat_ns <- stat.test_plot %>% dplyr::filter(.data[[signif_show]] == "ns", !is.na(.data[[lable_pre]]))
             
             if(nrow(stat_sig) > 0){
                 # **
@@ -557,14 +604,14 @@ box_viloin_sig_plot <- function(data_long, type_col = "Gene",group_col = "Group"
                         step.increase = 0,
                         hide.ns = FALSE,
                         tip.length = 0,
-                        vjust = sig_bracket_vjust + 0.5,
+                        vjust = sig_bracket_vjust + ifelse(grepl("sig", diff_show_type), 0.5, 0),
                         bracket.size = bracket_size,
                         bracket.nudge.y = bracket_y,
-                        size = 6.5
+                        size = ifelse(grepl("sig", diff_show_type), 6.5, 4.5)
                     )
             }
             
-            if(nrow(stat_ns) > 0){
+            if(nrow(stat_ns) > 0 && !hide_ns){
                 # ns
                 p1 <- p1 +
                     ggpubr::stat_pvalue_manual(
