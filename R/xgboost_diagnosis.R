@@ -78,10 +78,10 @@ xgboost_diagnosis <- function(data = df_train, feature_colnames, response_colnam
   # data process（沿用你的逻辑）
   data[[response_colnames]] <- factor(
     data[[response_colnames]],
-    levels = group_new_levels(vector = as.character(data[[response_colnames]]))
+    levels = group_order_set(vector = as.character(data[[response_colnames]]))
   )
   data[[response_colnames]] <- ifelse(
-    data[[response_colnames]] == group_new_levels(vector = as.character(data[[response_colnames]]))[1],
+    data[[response_colnames]] == group_order_set(vector = as.character(data[[response_colnames]]))[1],
     0, 1
   )
   data[[response_colnames]] <- factor(data[[response_colnames]], levels = c(0,1))
