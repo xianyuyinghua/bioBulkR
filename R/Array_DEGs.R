@@ -78,15 +78,18 @@
 #'
 #' @seealso [limma::lmFit()], [limma::makeContrasts()], [limma::topTable()]
 #' @export
-Array_DEGs  <- function(expr = data$expr, 
-                        condition = data$condition, 
-                        group_order = data$group_order,
+Array_DEGs  <- function(expr = df_exp, 
+                        condition = df_meta,
+                        group_cols = c("Group"), # c("Group","Donor")
+                        group_order = c("Control","Disease"),
                         output_dir = "02_DEGs",
-                        logFC = 0.5, 
+                        logFC = 0.5,
                         p_value = "p.adj",
                         p = 0.05,
                         top_gene = 10,
-                        change = c("Up","Down","Not")){
+                        change = c("Up","Down","Not"),
+                        trend = FALSE
+                       ){
 
     # colors
     red <- "\033[31m"
@@ -128,22 +131,19 @@ Array_DEGs  <- function(expr = data$expr,
         } 
     
     }
-    
-    # 过滤低表达基因：保留在至少 30% 样本中表达量 >5 的基因
-    #expr <- expr[rowSums(expr > 5) >= floor(ncol(expr) * 0.3), ]   
                                         
     # 检查condition格式
     group_col_name <- colnames(condition)[grepl("^group$|^groups$",tolower(colnames(condition)))]
     sample_col_name <- colnames(condition)[grepl("^sample$|^samples$",tolower(colnames(condition)))]                                      
     if(length(group_col_name) == 1){
-        condition <- condition %>% rename("Group" = !!sym(group_col_name))  # 修改列名为 Group
+        condition <- condition %>% dplyr::rename("Group" = !!sym(group_col_name))  # 修改列名为 Group
     }else{
         cat("\n","\033[33m","Please set the column name 'condition' to 'group/groups (case-insensitive)', and there should be only one column name that matches this criterion.","\033[0m","\n")
         print(head(condition))
         stop()    
     }
     if(length(sample_col_name) == 1){
-        condition <- condition %>% rename("sample" = !!sym(sample_col_name))  # 修改列名为 sample
+        condition <- condition %>% dplyr::rename("sample" = !!sym(sample_col_name))  # 修改列名为 sample
     }else if(length(sample_col_name) == 0){
         if( rownames(condition) %in% colnames(expr) %>% any() ){
             condition <- condition
@@ -157,38 +157,99 @@ Array_DEGs  <- function(expr = data$expr,
         print(head(condition))
         stop() 
     }
-    if(ncol(condition) != 1){
-        # 将sample列放置到行名
-        condition <- condition %>% select(c("sample","Group"))
-        rownames(condition) <- condition$sample
-        condition$sample <- NULL
+
+    # 确保Group为模型中的第一个变量
+    if(!"Group" %in% group_cols){
+        stop("'Group' must be included in group_cols.")
     }
+    group_cols <- c("Group",setdiff(group_cols, "Group"))
+                                          
+    # 检查模型所需变量
+    if(!all(group_cols %in% colnames(condition))){
+        stop(
+            "Missing group columns: ",
+            paste(
+                setdiff(group_cols, colnames(condition)),
+                collapse = ", "
+            )
+        )
+    }
+    
+    condition <- as.data.frame(condition)
+    
+    # 设置样本行名
+    if("sample" %in% colnames(condition)){
+        rownames(condition) <- condition$sample
+    }
+    
+    # 保留模型所需的全部变量
+    condition <- condition[, group_cols, drop = FALSE]
+
+    # 根据group_order筛选需要比较的样本
+    condition <- condition[condition$Group %in% group_order,, drop = FALSE]
     
     # 根据condition和expr筛选共同样本
     sample_intersect <- intersect(colnames(expr),rownames(condition))
-    expr <- expr %>% dplyr::select(all_of(sample_intersect))
-    condition <- condition %>% filter(rownames(condition) %in% sample_intersect)
-                                        
-    # 按照指定的分组顺序排序分组信息样本和表达数据样本
-    condition <- condition %>% arrange(Group)
-    expr <- expr %>% dplyr::select(rownames(condition))
-                                        
-    # 设置比较顺序                                      
-    list <- c(condition$Group) %>% factor(., levels = group_order, ordered = F)
-    cat("\n","\033[33m","The group level: ","\033[0m","\n")
-    print(list)
+    condition <- condition[sample_intersect, , drop = FALSE]
+    # 设置分组顺序
+    condition$Group <- factor(condition$Group,levels = group_order)
+    # 按照指定的分组顺序排序
+    condition <- condition[order(condition$Group), , drop = FALSE]
+    # 删除不再使用的factor水平
+    condition <- droplevels(condition)
+    # 表达矩阵与分组信息匹配
+    expr <- expr[ , rownames(condition), drop = FALSE]
+    stopifnot( identical(colnames(expr), rownames(condition)))
+                                          
+    # 主要比较分组
+    condition$Group <- factor(condition$Group,levels = group_order)
     
-    list <- model.matrix(~factor(list)+0)  #把Group设置成一个model matrix
-    colnames(list) <- group_order
+    # 检查缺失值
+    if(anyNA(condition[, group_cols, drop = FALSE])){
+        stop("Missing values found in model variables.")
+    }
     
+    # 自动生成模型公式
+    design_formula <- reformulate(termlabels = group_cols,intercept = FALSE)
+    
+    cat("\nDesign formula:\n")
+    print(design_formula)
+    
+    # 构建设计矩阵
+    design <- model.matrix(design_formula,data = condition)
+    
+    # 修改主要分组对应的列名
+    colnames(design)[seq_along(group_order)] <- group_order
+    
+    # 转换为合法的 R 变量名称
+    colnames(design) <- make.names(colnames(design),unique = TRUE)
+    
+    # 检查设计矩阵是否满秩
+    if(qr(design)$rank < ncol(design)){
+        stop("Design matrix is not full rank. ","Please check confounding among model variables.")
+    }
+    
+    print(head(design))
+                                        
     # 差异分析
-    df.fit <- lmFit(expr, list)  ## 数据与list进行匹配
-    df.matrix <- makeContrasts(contrasts = paste0(group_order[1], "-", group_order[2]), levels = list)
-    fit <- contrasts.fit(df.fit, df.matrix)
-    fit <- eBayes(fit)
-    Res <- topTable(fit,n = Inf, adjust = "fdr") %>% na.omit() ##所有的差异结果
-    Res <- Res %>% dplyr::rename( "p.value" = "P.Value" , 'p.adj' = 'adj.P.Val')
+    df.fit <- limma::lmFit(expr, design)
+    df.matrix <- limma::makeContrasts(contrasts = paste0(make.names(group_order[1]),"-",make.names(group_order[2])), levels = design)
+    fit <- limma::contrasts.fit(df.fit, df.matrix)
+    # 检查平均表达量与残差标准差之间的关系
+    fit_false <- limma::eBayes(fit, trend = FALSE)
+    fit_true  <- limma::eBayes(fit, trend = TRUE)
     
+    par(mfrow = c(1, 2))
+    
+    limma::plotSA(fit_false, main = "trend = FALSE")
+    limma::plotSA(fit_true, main = "trend = TRUE")
+    
+    par(mfrow = c(1, 1))
+                                          
+    fit <- limma::eBayes(fit, trend = trend)
+    Res <- limma::topTable(fit,n = Inf,adjust.method = "BH") %>% na.omit()
+    Res <- Res %>% dplyr::rename("p.value" = "P.Value","p.adj" = "adj.P.Val")
+                                          
     # 标签
     Res$sig <- ifelse(Res[[pvalue]] < p & Res$logFC >  logFC,  change[1],  # up
                     ifelse(Res[[pvalue]] < p & Res$logFC < -logFC, 
