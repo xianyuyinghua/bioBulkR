@@ -80,6 +80,7 @@ box_viloin_sig_plot <- function(data_long, type_col = "Gene",group_col = "Group"
                                 add_point = FALSE,point_size = 1.8,point_alpha = 0.7,point_width = 0.15,
                                 group_color = basicR::get_colors(package = "ggsci",name = "jco",number = 5.1),
                                 plot_type = "box",show_stat = TRUE,diff_show_type = "sig", # sig/value 
+                                diff_show_name = p.value, # p.value/p.adj
                                 p_adjust_method = "bonferroni", # c("bonferroni", "holm", "BH", "BY", "none")
                                 p_adjust_scope = "group", # c("group", "type", "global", "none")
                                 sig_bracket_vjust = 0.7,within_type_step = 0.4,hide_ns = TRUE,bracket_size = 0.8,bracket_y = 0,
@@ -570,10 +571,20 @@ box_viloin_sig_plot <- function(data_long, type_col = "Gene",group_col = "Group"
         lable_suffix <- ""
     }
 
-    if(p_adjust_method == "none" || p_adjust_scope == "none"){
-        lable_pre <- "p"
+    # if(p_adjust_method == "none" || p_adjust_scope == "none"){
+    #     lable_pre <- "p"
+    # }else{
+    #     lable_pre <- "p.adj"
+    # }
+    if(is.null(diff_show_name)){
+        if(p_adjust_method == "none" || p_adjust_scope == "none"){
+            lable_pre <- "p"
+        }else{
+            lable_pre <- "p.adj"
+        }
     }else{
-        lable_pre <- "p.adj"
+        diff_show_name <- match.arg(diff_show_name, choices = c("p.value", "p.adj"))
+        lable_pre <- ifelse(diff_show_name == "p.value", "p", "p.adj")
     }
 
     label_show <- paste0(lable_pre,lable_suffix)
